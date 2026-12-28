@@ -1,3 +1,6 @@
+v.8 Mirror
+https://mega.nz/file/1akgTTRS#EcsjIGFbaewypuvW55g7xeh1EJuLhJ2bk51wObxoAMw
+
 # Zero Circle Pulse Memory (ZCPM-32)
 
 **Version:** 0.2 | **License:** GPL-3.0-or-later | **Status:** Experimental FPGA prototype
