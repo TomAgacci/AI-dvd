@@ -31,6 +31,465 @@ https://mega.nz/file/xeNEHAJR#Nq0dlNGJZ3hVcQ9_AmZDMktYmaiFP1MiwEM3y2Z8y9o
 v.8 Mirror
 https://mega.nz/file/1akgTTRS#EcsjIGFbaewypuvW55g7xeh1EJuLhJ2bk51wObxoAMw
 
+# AI DVD HON-ROM8K
+## FPGA ROM Integration Documentation
+
+The coefficient ROM provides fixed-point interpolation weights for the eight-lane HON reconstruction circuit. It operates without floating-point arithmetic or an additional general-purpose processor.
+
+### 1. Required files
+
+From `AI_DVD_HON_coefficient_ROM_GPL.zip`:
+
+| File | Purpose |
+|---|---|
+| `hon_curve.hex` | FPGA ROM initialization data |
+| `hon_curve_rom.sv` | Synchronous ROM interface |
+| `hon_hd8_rom.sv` | Eight-lane reconstruction |
+| `hon_curve_packed9.rom` | Packed binary coefficient data |
+| `hon_curve_u16le.bin` | Unpacked binary coefficient data |
+
+### 2. ROM organization
+
+```text
+Address width:     9 bits
+Data width:        9 bits
+Valid addresses:  0-256
+Logical storage:  2313 bits
+Packed storage:   290 bytes
+Fixed-point unity: 256
+```
+
+The coefficient equation is:
+
+$$C(i)=\operatorname{round}\left(256(3t^2-2t^3)\right)$$
+
+Where $t=i/256$.
+
+| Address | Coefficient | Hexadecimal |
+|---:|---:|---|
+| 0 | 0 | `000` |
+| 64 | 40 | `028` |
+| 128 | 128 | `080` |
+| 192 | 216 | `0D8` |
+| 256 | 256 | `100` |
+
+## 3. Initialize the ROM in SystemVerilog
+
+**Filename: `hon_curve_rom.sv`**
+
+```systemverilog
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+module hon_curve_rom (
+    input  logic clk,
+    input  logic en,
+    input  logic [8:0] addr,
+    output logic [8:0] coefficient
+);
+
+    logic [8:0] rom [0:256];
+
+    initial begin
+        $readmemh("hon_curve.hex", rom);
+    end
+
+    always_ff @(posedge clk) begin
+        if (en)
+            coefficient <=
+                addr <= 9'd256
+                ? rom[addr]
+                : 9'd256;
+    end
+
+endmodule
+```
+
+The synchronous lookup produces a registered coefficient following the accepting clock edge.
+
+## 4. Connect the horizontal and vertical phases
+
+```systemverilog
+logic [8:0] phase_x;
+logic [8:0] phase_y;
+
+logic [8:0] weight_x;
+logic [8:0] weight_y;
+
+hon_curve_rom rom_x (
+    .clk(clk),
+    .en(pixel_enable),
+    .addr(phase_x),
+    .coefficient(weight_x)
+);
+
+hon_curve_rom rom_y (
+    .clk(clk),
+    .en(pixel_enable),
+    .addr(phase_y),
+    .coefficient(weight_y)
+);
+```
+
+## 5. Quantitative pixel reconstruction
+
+Four neighboring source pixels are used:
+
+```text
+A -------- B
+|          |
+|    P     |
+|          |
+C -------- D
+```
+
+The reconstructed color channel is:
+
+$$P=\frac{A(256-X)(256-Y)+BX(256-Y)+C(256-X)Y+DXY}{65536}$$
+
+### Fixed-point RTL function
+
+```systemverilog
+function automatic [7:0] hon_fill(
+    input logic [7:0] a,b,c,d,
+    input logic [8:0] x,y
+);
+
+    logic [31:0] sum;
+    logic [31:0] ix,iy,wx,wy;
+
+    begin
+
+        wx = x;
+        wy = y;
+
+        ix = 32'd256 - wx;
+        iy = 32'd256 - wy;
+
+        sum =
+            a * ix * iy +
+            b * wx * iy +
+            c * ix * wy +
+            d * wx * wy;
+
+        hon_fill =
+            (sum + 32'd32768) >> 16;
+
+    end
+
+endfunction
+```
+
+Apply this function independently to red, green and blue.
+
+## 6. Eight-lane integration
+
+```text
+COORDINATE BRIDGE
+        |
+  SOURCE CORNERS
+  X/Y PHASES
+        |
+  COEFFICIENT ROM
+        |
++---+---+---+---+---+---+---+---+
+| 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
++---+---+---+---+---+---+---+---+
+        |
+   192-BIT RGB BUS
+        |
+ ASYNCHRONOUS BRAM FIFO
+        |
+ STANDARD HDMI TRANSMITTER
+```
+
+Eight horizontal phases may require eight simultaneous table lookups. The vertical phase can be shared when all eight pixels belong to the same output scanline.
+
+For continuous operation, the ROM must provide sufficient parallel read bandwidth through distributed lookup logic or replicated ROMs.
+
+## 7. FPGA project structure
+
+```text
+AI_DVD_HON_ROM8K/
+|
++-- rom/
+|   +-- hon_curve.hex
+|   +-- hon_curve_packed9.rom
+|   +-- hon_curve_u16le.bin
+|
++-- rtl/
+|   +-- hon_curve_rom.sv
+|   +-- hon_hd8_rom.sv
+|   +-- hon_coordinate_bridge.sv
+|   +-- hon_scanline_feeder.sv
+|   +-- hon_motion4.sv
+|   +-- hon_async_fifo.sv
+|
++-- simulation/
+|
++-- constraints/
+|
++-- README.md
++-- COPYING
+```
+
+## 8. Important implementation requirements
+
+- Add `hon_curve.hex` to the FPGA project's memory initialization sources.
+- Align source pixels, phase coefficients and timing flags through the pipeline.
+- Retain output data during backpressure.
+- Account for replicated ROM storage within the 32 KiB memory target.
+- Preserve the 5760 × 4320 active picture for 4:3 material.
+- Use the full 7680 × 4320 picture for 16:9 material.
+- Connect to an 8K-capable standard HDMI transmitter and PHY.
+
+## 9. Verification status
+
+| Component | Status |
+|---|---|
+| Coefficient ROM generation | Passed |
+| Mathematical coefficient validation | Passed |
+| Binary ROM packing | Passed |
+| RTL integration documentation | Complete |
+| Physical ROM inference | Unverified |
+| FPGA synthesis | Pending |
+| Real-time 8K HDMI | Pending |
+
+**License:** GPL-3.0-or-later.
+
+The coefficient ROM is intended for FPGA reconstruction circuitry, not direct flashing into the MT1389DE firmware storage.
+
+
+# AI DVD HON-ROM8K
+## FPGA ROM Integration Documentation
+
+The coefficient ROM provides fixed-point interpolation weights for the eight-lane HON reconstruction circuit. It operates without floating-point arithmetic or an additional general-purpose processor.
+
+### 1. Required files
+
+From `AI_DVD_HON_coefficient_ROM_GPL.zip`:
+
+| File | Purpose |
+|---|---|
+| `hon_curve.hex` | FPGA ROM initialization data |
+| `hon_curve_rom.sv` | Synchronous ROM interface |
+| `hon_hd8_rom.sv` | Eight-lane reconstruction |
+| `hon_curve_packed9.rom` | Packed binary coefficient data |
+| `hon_curve_u16le.bin` | Unpacked binary coefficient data |
+
+### 2. ROM organization
+
+```text
+Address width:     9 bits
+Data width:        9 bits
+Valid addresses:  0-256
+Logical storage:  2313 bits
+Packed storage:   290 bytes
+Fixed-point unity: 256
+```
+
+The coefficient equation is:
+
+$$C(i)=\operatorname{round}\left(256(3t^2-2t^3)\right)$$
+
+Where $t=i/256$.
+
+| Address | Coefficient | Hexadecimal |
+|---:|---:|---|
+| 0 | 0 | `000` |
+| 64 | 40 | `028` |
+| 128 | 128 | `080` |
+| 192 | 216 | `0D8` |
+| 256 | 256 | `100` |
+
+## 3. Initialize the ROM in SystemVerilog
+
+**Filename: `hon_curve_rom.sv`**
+
+```systemverilog
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+module hon_curve_rom (
+    input  logic clk,
+    input  logic en,
+    input  logic [8:0] addr,
+    output logic [8:0] coefficient
+);
+
+    logic [8:0] rom [0:256];
+
+    initial begin
+        $readmemh("hon_curve.hex", rom);
+    end
+
+    always_ff @(posedge clk) begin
+        if (en)
+            coefficient <=
+                addr <= 9'd256
+                ? rom[addr]
+                : 9'd256;
+    end
+
+endmodule
+```
+
+The synchronous lookup produces a registered coefficient following the accepting clock edge.
+
+## 4. Connect the horizontal and vertical phases
+
+```systemverilog
+logic [8:0] phase_x;
+logic [8:0] phase_y;
+
+logic [8:0] weight_x;
+logic [8:0] weight_y;
+
+hon_curve_rom rom_x (
+    .clk(clk),
+    .en(pixel_enable),
+    .addr(phase_x),
+    .coefficient(weight_x)
+);
+
+hon_curve_rom rom_y (
+    .clk(clk),
+    .en(pixel_enable),
+    .addr(phase_y),
+    .coefficient(weight_y)
+);
+```
+
+## 5. Quantitative pixel reconstruction
+
+Four neighboring source pixels are used:
+
+```text
+A -------- B
+|          |
+|    P     |
+|          |
+C -------- D
+```
+
+The reconstructed color channel is:
+
+$$P=\frac{A(256-X)(256-Y)+BX(256-Y)+C(256-X)Y+DXY}{65536}$$
+
+### Fixed-point RTL function
+
+```systemverilog
+function automatic [7:0] hon_fill(
+    input logic [7:0] a,b,c,d,
+    input logic [8:0] x,y
+);
+
+    logic [31:0] sum;
+    logic [31:0] ix,iy,wx,wy;
+
+    begin
+
+        wx = x;
+        wy = y;
+
+        ix = 32'd256 - wx;
+        iy = 32'd256 - wy;
+
+        sum =
+            a * ix * iy +
+            b * wx * iy +
+            c * ix * wy +
+            d * wx * wy;
+
+        hon_fill =
+            (sum + 32'd32768) >> 16;
+
+    end
+
+endfunction
+```
+
+Apply this function independently to red, green and blue.
+
+## 6. Eight-lane integration
+
+```text
+COORDINATE BRIDGE
+        |
+  SOURCE CORNERS
+  X/Y PHASES
+        |
+  COEFFICIENT ROM
+        |
++---+---+---+---+---+---+---+---+
+| 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
++---+---+---+---+---+---+---+---+
+        |
+   192-BIT RGB BUS
+        |
+ ASYNCHRONOUS BRAM FIFO
+        |
+ STANDARD HDMI TRANSMITTER
+```
+
+Eight horizontal phases may require eight simultaneous table lookups. The vertical phase can be shared when all eight pixels belong to the same output scanline.
+
+For continuous operation, the ROM must provide sufficient parallel read bandwidth through distributed lookup logic or replicated ROMs.
+
+## 7. FPGA project structure
+
+```text
+AI_DVD_HON_ROM8K/
+|
++-- rom/
+|   +-- hon_curve.hex
+|   +-- hon_curve_packed9.rom
+|   +-- hon_curve_u16le.bin
+|
++-- rtl/
+|   +-- hon_curve_rom.sv
+|   +-- hon_hd8_rom.sv
+|   +-- hon_coordinate_bridge.sv
+|   +-- hon_scanline_feeder.sv
+|   +-- hon_motion4.sv
+|   +-- hon_async_fifo.sv
+|
++-- simulation/
+|
++-- constraints/
+|
++-- README.md
++-- COPYING
+```
+
+## 8. Important implementation requirements
+
+- Add `hon_curve.hex` to the FPGA project's memory initialization sources.
+- Align source pixels, phase coefficients and timing flags through the pipeline.
+- Retain output data during backpressure.
+- Account for replicated ROM storage within the 32 KiB memory target.
+- Preserve the 5760 × 4320 active picture for 4:3 material.
+- Use the full 7680 × 4320 picture for 16:9 material.
+- Connect to an 8K-capable standard HDMI transmitter and PHY.
+
+## 9. Verification status
+
+| Component | Status |
+|---|---|
+| Coefficient ROM generation | Passed |
+| Mathematical coefficient validation | Passed |
+| Binary ROM packing | Passed |
+| RTL integration documentation | Complete |
+| Physical ROM inference | Unverified |
+| FPGA synthesis | Pending |
+| Real-time 8K HDMI | Pending |
+
+**License:** GPL-3.0-or-later.
+
+The coefficient ROM is intended for FPGA reconstruction circuitry, not direct flashing into the MT1389DE firmware storage.
+
+
+
+Old
+-------------------------------------------------------------------------------
 # AI DVD - Zero Circle HON-HD32
 
 ## Quantitative 480i to 8K Picture Reconstruction
