@@ -63,6 +63,11 @@ The coefficient equation is:
 
 $$C(i)=\operatorname{round}\left(256(3t^2-2t^3)\right)$$
 
+The coefficient equation is:
+C(i)=\operatorname{round}\left(256(3t^2-2t^3)\right)
+Where:
+t=\frac{i}{256}
+
 Where $t=i/256$.
 
 | Address | Coefficient | Hexadecimal |
