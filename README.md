@@ -1,3 +1,6 @@
+Distortion Fix 240/480 interlace scan
+https://mega.nz/file/FCNQwaBC#LLldYs8U-G1yCPcVig0047A0wsOd10rMlv3FUAxT4U4
+
 AI-DVD Testbench
 https://mega.nz/file/Yf1FRBZa#JkPNMMe7wsaSOAnA7wh2WTai6RaT9AakkuSZHsQEGvo
 
